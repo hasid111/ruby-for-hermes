@@ -93,6 +93,40 @@ To enforce a hard monthly spending ceiling at the router (the single chokepoint 
 Inspect current spend anytime (read-only) with `rubyctl.py status`, which prints:
 `budget: $0.0012 / $2.00 this month (UTC); 3 calls`
 
+## Local OpenAI-compatible endpoint (e.g. a Hermes API server)
+
+When routing Ruby to a local OpenAI-compatible server (such as the Hermes API server at `http://127.0.0.1:8642/p/ruby`) instead of `llama.cpp`, keep `"cloud": false` and set two explicit keys:
+
+- **`"openai_api": true`** — treats the endpoint as a plain OpenAI-compatible API even when `cloud` is `false`: omits llama.cpp-only request fields (`chat_template_kwargs`) and honours `"cloud_response_format"` (`"json_schema"` or `"prompt"`). Defaults to `false`.
+- **`"lane_guard": "on"`** — enforces `"cloud_lanes"` regardless of whether `"cloud"` is `true` or `false`. Valid values are `"auto"` (default: enforce iff `cloud` is `true`), `"on"` (always enforce), and `"off"` (never enforce).
+
+> [!WARNING]
+> **`"lane_guard": "on"` is required** when a loopback endpoint fronts a third-party or subscription model: a loopback endpoint still sends your data to whatever serves it, so content policy must not be silently disabled just because the host is `127.0.0.1`.
+
+Example `router.json`:
+
+```json
+{
+ "schema": "ruby-router/v1",
+ "cloud": false,
+ "openai_api": true,
+ "lane_guard": "on",
+ "cloud_lanes": ["personal"],
+ "base_url": "http://127.0.0.1:8642/p/ruby",
+ "model": "ruby",
+ "models_path": "/v1/models",
+ "cloud_response_format": "json_schema",
+ "connect_timeout_s": 5,
+ "total_timeout_s": 120,
+ "temperature": 0.2,
+ "top_p": 0.9,
+ "top_k": 20,
+ "max_tokens": 1024,
+ "enable_thinking": false,
+ "gpu_lease_path": null
+}
+```
+
 ## Reverting to a local endpoint
 
 To switch back to a local `llama.cpp` server:

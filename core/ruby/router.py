@@ -97,8 +97,10 @@ DEFAULTS = {
     "slots_path": "/slots",
     "gpu_lease_path": None,
     "cloud": False,                 # opt-in HTTPS cloud endpoint (OpenAI / OpenRouter); fail-closed
+    "openai_api": False,            # plain OpenAI-compatible API (omit llama.cpp-only fields, honour cloud_response_format)
     "cloud_response_format": "json_schema",  # "json_schema" | "prompt" (prompt omits response_format)
-    "cloud_lanes": ["personal"],    # lanes sent to a cloud endpoint; validated always, ignored when cloud is false
+    "lane_guard": "auto",           # "auto" (enforce iff cloud) | "on" (always enforce) | "off" (never enforce)
+    "cloud_lanes": ["personal"],    # lanes sent when lane guard is active; validated always
     "budget_usd_month": None,       # float > 0, or None (no monthly spend cap)
     "price_in_per_mtok": 0.0,       # USD per million prompt tokens
     "price_out_per_mtok": 0.0,      # USD per million completion tokens
@@ -224,10 +226,19 @@ def _num(cfg: dict, key: str, lo: float, hi: float) -> None:
 
 
 def allowed_lanes(cfg: dict | None) -> set[str] | None:
-    """Lanes permitted for a cloud endpoint, or ``None`` when ``cloud`` is false (no restriction)."""
-    if not cfg or not cfg.get("cloud"):
+    """Lanes permitted when the lane guard is active, or ``None`` (no restriction).
+
+    ``lane_guard`` modes:
+    - ``"auto"`` (default): enforce ``cloud_lanes`` iff ``cloud`` is true.
+    - ``"on"``: always enforce ``cloud_lanes`` (e.g. loopback proxy to a third-party model).
+    - ``"off"``: never enforce.
+    """
+    if not cfg:
         return None
-    return set(cfg.get("cloud_lanes", DEFAULTS["cloud_lanes"]))
+    mode = cfg.get("lane_guard", DEFAULTS["lane_guard"])
+    if mode == "on" or (cfg.get("cloud") and mode != "off"):
+        return set(cfg.get("cloud_lanes", DEFAULTS["cloud_lanes"]))
+    return None
 
 
 def parse_config(doc) -> dict:
@@ -245,7 +256,7 @@ def parse_config(doc) -> dict:
         raise ConfigError("aliases must be a list of strings")
     if not isinstance(cfg["allowed_hosts"], list):
         raise ConfigError("allowed_hosts must be a list")
-    for key in ("enable_thinking", "allow_load_when_idle", "cloud"):
+    for key in ("enable_thinking", "allow_load_when_idle", "cloud", "openai_api"):
         if not isinstance(cfg[key], bool):
             raise ConfigError(f"{key} must be a boolean")
     cfg["base_url"] = str(cfg["base_url"]).rstrip("/")
@@ -262,6 +273,8 @@ def parse_config(doc) -> dict:
             raise ConfigError(f"{key} must be an absolute path")
     if cfg["cloud_response_format"] not in ("json_schema", "prompt"):
         raise ConfigError(f"cloud_response_format must be 'json_schema' or 'prompt': {cfg['cloud_response_format']!r}")
+    if cfg["lane_guard"] not in ("auto", "on", "off"):
+        raise ConfigError(f"lane_guard must be 'auto', 'on', or 'off': {cfg['lane_guard']!r}")
     lanes = cfg["cloud_lanes"]
     if not isinstance(lanes, list) or not all(isinstance(x, str) and x in CLOUD_LANES for x in lanes):
         raise ConfigError(f"cloud_lanes must be a list of lane names from {CLOUD_LANES}: {lanes!r}")
@@ -1010,10 +1023,11 @@ class Router:
             "model": c["model"], "messages": messages, "stream": False,
             "temperature": c["temperature"], "top_p": c["top_p"], "top_k": c["top_k"], "max_tokens": c["max_tokens"],
         }
-        if not c["cloud"] or c["cloud_response_format"] == "json_schema":
+        is_openai_api = c["cloud"] or c["openai_api"]
+        if not is_openai_api or c["cloud_response_format"] == "json_schema":
             body["response_format"] = {"type": "json_schema",
                                        "json_schema": {"name": schema_name, "strict": True, "schema": schema}}
-        if not c["cloud"]:
+        if not is_openai_api:
             body["chat_template_kwargs"] = {"enable_thinking": c["enable_thinking"]}
         while True:
             t0 = self.clock()
