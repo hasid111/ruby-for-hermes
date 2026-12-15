@@ -9,8 +9,9 @@ ticks up to ``max_attempts_per_slot``. Missed slots are never replayed: only the
 starts once it is spent (the rest stays above the watermark for the next slot), so a scan ends within the
 budget plus one in-flight request (``total_timeout_s``) — before the next 30-min tick fire by default.
 
-The model is the local router only (``router.json``); a missing or cloud router config is recorded as
-``config_invalid`` and nothing is scanned. Every run writes one ``scans`` row with counts, tokens, latency, wait
+The model is the router only (``router.json``); a missing or invalid router config is recorded as
+``config_invalid`` and nothing is scanned. A cloud endpoint is used only under the explicit ``cloud`` opt-in.
+Every run writes one ``scans`` row with counts, tokens, latency, wait
 time and resolved model — never excerpt or memory text. No judgment, no sends.
 
 S6: after an ``ok``/``partial`` scan, and only when ``asks.json`` enables it, ``asks.maybe_ask`` may send one
