@@ -162,3 +162,35 @@ Example `collectors.json` `mail` section:
   }
 }
 ```
+
+## Project board (Kanban)
+
+Ruby can read the Hermes Kanban board (SQLite) as an independent, read-only collector so it knows what tasks are active, running, blocked, or stale.
+
+- **Read-only**: Ruby opens the SQLite database in read-only URI mode (`?mode=ro`) with `PRAGMA query_only = ON` and never writes to or creates the file.
+- **Board resolution**: explicit `kanban.db` wins, then `kanban.board` (slug under `<root>/kanban/boards/<slug>/kanban.db`), then `$HERMES_KANBAN_DB`, `$HERMES_KANBAN_BOARD`, `<root>/kanban/current` symlink, and finally `<root>/kanban.db` (where `<root>` is `$HERMES_HOME` or `~/.hermes`).
+- **Lanes**: `kanban.assignees` maps an assignee name to a lane first, then `kanban.projects` maps `project_id` to a lane, and unmapped tasks fall back to `kanban.lane` (`"personal"` by default). Mapping an assignee or project to `"ignore"` drops those tasks.
+- **Bodies**: task `body` is omitted by default (`"include_body": false`) and clipped to `body_chars` (default `1200`) when enabled.
+
+Example `collectors.json` `kanban` section:
+
+```json
+{
+  "kanban": {
+    "enabled": true,
+    "db": null,
+    "board": null,
+    "lane": "personal",
+    "assignees": {
+      "ruby": "personal",
+      "work-agent": "work"
+    },
+    "projects": {},
+    "statuses": ["triage", "todo", "scheduled", "ready", "running", "blocked", "review"],
+    "stale_h": 72,
+    "limit": 50,
+    "include_body": false,
+    "body_chars": 1200
+  }
+}
+```

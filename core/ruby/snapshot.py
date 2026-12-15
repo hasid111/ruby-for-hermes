@@ -19,13 +19,13 @@ import time
 from datetime import datetime, timezone
 
 from . import planning_firewall as firewall
-from .collectors import base, bills, calendar, conduit, mail, mail_imap, notes_apple, notes_obsidian, reminders, todoist, travel, weather
+from .collectors import base, bills, calendar, conduit, kanban, mail, mail_imap, notes_apple, notes_obsidian, reminders, todoist, travel, weather
 from .collectors import config as ccfg
 from .collectors import http as chttp
 from .collectors.almanac import make_runner
 
 SCHEMA = "ruby-snapshot/v1"
-INDEPENDENT = ("todoist", "reminders", "weather", "bills", "mail", "notes_obsidian", "notes_apple")
+INDEPENDENT = ("todoist", "reminders", "weather", "bills", "mail", "notes_obsidian", "notes_apple", "kanban")
 SKIP_REASON = "calendar_partial"
 
 DECISION_FIELDS = {
@@ -41,6 +41,7 @@ DECISION_FIELDS = {
     # Notes: pointer + title hash + modification time; title text and body are never decision fields.
     "notes_obsidian": ("lane", "pointer_only", "title_hash", "modified"),
     "notes_apple": ("lane", "pointer_only", "title_hash", "modified"),
+    "kanban": ("lane", "title", "status", "priority", "assignee", "project_id", "stale", "run_profile", "blocked"),
 }
 FAMILY = {"almanac_travel": "travel", "osrm_estimate": "travel"}
 # provider-neutral task sources (``ruby.task_sources``): dynamic per-(alias, account) names, the same decision fields
@@ -124,6 +125,7 @@ def default_collectors(cfg: dict) -> dict:
         else (lambda sec, now: mail.collect(sec, now)),
         "notes_obsidian": lambda sec, now: notes_obsidian.collect(sec, now),
         "notes_apple": lambda sec, now: notes_apple.collect(sec, now),
+        "kanban": lambda sec, now: kanban.collect(sec, now),
     }
 
     for name in ('calendar', 'mail', 'todoist'):

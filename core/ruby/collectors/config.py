@@ -24,13 +24,14 @@ LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 &-]{0,23}$")  # = ruby.validate.L
 
 SCHEMA = "ruby-collectors/v1"
 FILE_NAME = "collectors.json"
-SOURCES = ("calendar", "travel", "todoist", "reminders", "weather", "bills", "mail")
+SOURCES = ("calendar", "travel", "todoist", "reminders", "weather", "bills", "mail", "kanban")
 BACKENDS = ("almanac", "conduit")
 MAIL_BACKENDS = ("apple", "imap")
+KANBAN_STATUSES = frozenset({"triage", "todo", "scheduled", "ready", "running", "blocked", "review", "done", "archived"})
 ENV_VAR_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 DEFAULT_TIMEOUTS = {"default": 20, "calendar": 35, "travel": 30, "todoist": 20, "reminders": 35, "weather": 20,
-                    "bills": 5, "mail": 10, "notes_obsidian": 10, "notes_apple": 30}
+                    "bills": 5, "mail": 10, "notes_obsidian": 10, "notes_apple": 30, "kanban": 10}
 NOTES_KINDS = {"obsidian": "notes_obsidian", "apple": "notes_apple"}  # ``notes.<kind>`` -> snapshot source
 
 DEFAULTS = {
@@ -60,11 +61,14 @@ DEFAULTS = {
                     "scan_since_h": 720, "scan_limit": 200, "scan_total_chars": 120000, "scan_timeout_s": 150},
     "conduit": {"db": None, "device": None, "calendars": {}, "reminders_lists": {}, "unmapped_lane": STRICT_LANE,
                 "horizon_h": 24, "limit": 300},
+    "kanban": {"db": None, "board": None, "lane": "personal", "assignees": {}, "projects": {},
+               "statuses": ["triage", "todo", "scheduled", "ready", "running", "blocked", "review"],
+               "stale_h": 72, "limit": 50, "include_body": False, "body_chars": 1200},
 }
 NOTES_INTS = ("recent", "limit", "per_note_chars", "total_chars", "max_file_bytes", "scan_limit", "scan_total_chars")
 MAPPING_KEYS = {"calendar": ("lanes", "accounts"), "todoist": ("projects",), "reminders": ("lists",),
                 "mail": ("accounts",), "notes_obsidian": ("folders",), "notes_apple": ("folders",),
-                "conduit": ("calendars", "reminders_lists")}
+                "conduit": ("calendars", "reminders_lists"), "kanban": ("assignees", "projects")}
 
 
 class ConfigError(ValueError):
@@ -102,7 +106,7 @@ def _merge(default: dict, given: dict) -> dict:
     for k, v in given.items():
         if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("lanes", "accounts", "projects",
                                                                                 "lists", "folders", "calendars",
-                                                                                "reminders_lists"):
+                                                                                "reminders_lists", "assignees"):
             out[k] = _merge(out[k], v)
         else:
             out[k] = v
@@ -230,6 +234,8 @@ def parse(doc) -> dict:
                 raise ConfigError("conduit.horizon_h must be a positive number")
             if isinstance(sec["limit"], bool) or not isinstance(sec["limit"], int) or sec["limit"] < 0:
                 raise ConfigError("conduit.limit must be a non-negative integer")
+        if source == "kanban":
+            _check_kanban(given, sec)
         cfg[source] = sec
     if (cfg.get('calendar', {}).get('provider') == 'hermes' and enabled(cfg, 'calendar')
             and (enabled(cfg, 'travel') or 'json_dir' in cfg['almanac'])):
@@ -240,6 +246,28 @@ def parse(doc) -> dict:
         except firewall.FirewallError as exc:
             raise ConfigError(str(exc)) from exc
     return cfg
+
+
+def _check_kanban(given: dict, sec: dict) -> None:
+    allowed = set(DEFAULTS["kanban"]) | {"enabled"}
+    unknown = {k for k in given if not k.startswith("_")} - allowed
+    if unknown:
+        raise ConfigError(f"kanban: unknown keys {sorted(unknown)}")
+    for key in ("db", "board"):
+        if sec[key] is not None and (not isinstance(sec[key], str) or not sec[key].strip()):
+            raise ConfigError(f"kanban.{key} must be a non-empty string or null")
+    if sec["lane"] not in (*LANES, IGNORE):
+        raise ConfigError(f"kanban.lane must be one of {LANES + (IGNORE,)}")
+    statuses = sec["statuses"]
+    if not isinstance(statuses, list) or not all(isinstance(s, str) and s in KANBAN_STATUSES for s in statuses):
+        raise ConfigError(f"kanban.statuses must be a list of known statuses {sorted(KANBAN_STATUSES)}")
+    if not _is_num(sec["stale_h"]) or sec["stale_h"] <= 0:
+        raise ConfigError("kanban.stale_h must be a positive number")
+    for key in ("limit", "body_chars"):
+        if isinstance(sec[key], bool) or not isinstance(sec[key], int) or sec[key] < 0:
+            raise ConfigError(f"kanban.{key} must be a non-negative integer")
+    if not isinstance(sec["include_body"], bool):
+        raise ConfigError("kanban.include_body must be a boolean")
 
 
 def _check_mail(given: dict, sec: dict) -> None:
