@@ -146,7 +146,7 @@ def lease_ttl(band_name: str | None, jcfg: dict | None, rcfg: dict | None) -> in
 
 
 def _make_router(data: Path, model_host=None) -> "router_mod.Router":
-    rcfg = router_mod.load_config(data)  # ConfigError -> config_invalid (cloud URLs are refused here)
+    rcfg = router_mod.load_config(data)  # ConfigError -> config_invalid (an invalid config; cloud needs the explicit opt-in)
     if rcfg["client"] == router_mod.HERMES_CLIENT:   # provider5: only through the host binding (no host: config_invalid)
         from . import model_binding
         return model_binding.router_factory(model_host)(data)
