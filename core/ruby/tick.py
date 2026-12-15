@@ -130,7 +130,7 @@ def lease_ttl(band_name: str | None, jcfg: dict | None, rcfg: dict | None) -> in
 
 
 def _make_router(data: Path) -> "router_mod.Router":
-    rcfg = router_mod.load_config(data)  # ConfigError -> config_invalid (cloud URLs are refused here)
+    rcfg = router_mod.load_config(data)  # ConfigError -> config_invalid (an invalid config; cloud needs the explicit opt-in)
     lease_path = rcfg.get("gpu_lease_path") or paths.gpu_lease_path(data)
     return router_mod.Router(rcfg, gpu_lease=router_mod.file_gpu_lease(lease_path))
 

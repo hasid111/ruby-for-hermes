@@ -19,8 +19,10 @@ Writes nothing at all when:
   migrated here);
 - the night already has its night row (one per night).
 
-Lanes: work-lane (``work``) commitments are considered only with the installed local router (owner decision 1; the
-router refuses any cloud host) and only while ``work_lane`` is true; ``local_only`` records never reach the prompt;
+Lanes: work-lane (``work``) commitments are considered only with the installed router (owner decision 1) and only
+while ``work_lane`` is true; note the original enforcement was "the router refuses any cloud host", so under the
+explicit ``cloud`` opt-in (docs/CLOUD.md) work-lane text would leave the machine — leave ``work_lane`` false unless
+that is intended; ``local_only`` records never reach the prompt;
 related records never cross between ``work`` and personal / business; health and finance facts relate only to
 personal-lane commitments (D7). Places: no place FIELD of any lane reaches the prompt (only chosen fields are sent,
 and ``validate.model_view`` as well); R2 (review finding 1): every FREE TEXT the prompt carries (titles,
@@ -691,7 +693,7 @@ def _result(code: int, outcome: str, night, **extra) -> dict:
 
 
 def _make_router(data: Path):
-    rcfg = router_mod.load_config(data)   # ConfigError: a cloud / invalid router config is refused here
+    rcfg = router_mod.load_config(data)   # ConfigError: an invalid router config is refused here
     lease = rcfg.get("gpu_lease_path") or paths.gpu_lease_path(data)
     return router_mod.Router(rcfg, gpu_lease=router_mod.file_gpu_lease(lease))
 

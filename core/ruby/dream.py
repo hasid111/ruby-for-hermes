@@ -1053,7 +1053,7 @@ def subprocess_runner(argv: list[str], timeout: float, env: dict, cwd: str) -> t
 # ---------- orchestration ----------
 
 def _make_router(data: Path):
-    rcfg = router_mod.load_config(data)  # ConfigError: cloud / invalid router config is refused here
+    rcfg = router_mod.load_config(data)  # ConfigError: an invalid router config is refused here
     lease = rcfg.get("gpu_lease_path") or paths.gpu_lease_path(data)
     return router_mod.Router(rcfg, gpu_lease=router_mod.file_gpu_lease(lease))
 
