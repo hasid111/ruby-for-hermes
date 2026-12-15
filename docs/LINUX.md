@@ -80,3 +80,37 @@ RUBY_NO_NETWORK=1 PYTHONPATH=/opt/data/home/.local/lib/python3.14/site-packages 
 - **Loopback-only model router**: the local model router only accepts loopback URLs (`127.0.0.1`, `::1`, `localhost`).
 
 Telegram delivery, Obsidian notes (`notes_obsidian`), mail, and the local model router remain fully functional on Linux.
+
+## Calendar and reminders from your phone (Conduit)
+
+On Linux, Ruby can read your synced iPhone calendar and reminders from the Conduit plugin's SQLite store instead of the macOS `Almanac.app` bridge.
+
+- **Read-only**: Ruby opens the SQLite database in read-only URI mode (`?mode=ro`) and never writes to or creates the file.
+- **Prerequisite**: the Conduit plugin must have synced the phone to `$HERMES_HOME/conduit-phone.sqlite3` (or the path configured in `conduit.db`).
+
+Enable it in `collectors.json` by setting `"backend": "conduit"` and adding the `conduit` section (keep `"calendar"` and `"reminders"` enabled so snapshot scheduling, timeouts, and travel/dayplan behave normally):
+
+```json
+{
+  "schema": "ruby-collectors/v1",
+  "backend": "conduit",
+  "conduit": {
+    "db": "/opt/data/conduit-phone.sqlite3",
+    "calendars": {
+      "Personal": "personal",
+      "Work": "work",
+      "Holidays": "ignore"
+    },
+    "reminders_lists": {
+      "Personal": "personal"
+    },
+    "unmapped_lane": "work",
+    "horizon_h": 24,
+    "limit": 300
+  },
+  "calendar": {},
+  "reminders": {}
+}
+```
+
+Omit `"db"` (or set it to `null`) to default to `$HERMES_HOME/conduit-phone.sqlite3`.
