@@ -798,7 +798,7 @@ def _night(conn, data, cfg, night, now, router, calendar_fn, clock, t0, wend) ->
         counts["endpoint"] = res.endpoint
     if getattr(res, "attempts", None):
         counts["attempts"] = res.attempts
-    if res.outcome in ("busy_timeout", "offline", "model_missing"):
+    if res.outcome in ("busy_timeout", "offline", "model_missing", "budget_exceeded"):
         return finish("skipped", res.outcome, counts)
     # R2 (finding 6): an answer that used every output token may be cut off: never parsed or partly trusted
     if res.outcome in ("ok", "invalid_output") and res.tokens_out >= max_out:

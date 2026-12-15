@@ -64,7 +64,7 @@ from .schedule import TZ, WEEKDAY_LANES, band_at, local_day_bounds, to_local, to
 QUESTION_REPEAT_DAYS = questions.REPEAT_DAYS
 CANDIDATE_LIMIT = 50
 DEFERRED_LIMIT = 500  # S14.1: not_before times handed to the wake gate (newest first)
-ROUTER_SKIPS = {"busy_timeout": "skipped_busy", "offline": "skipped_offline"}
+ROUTER_SKIPS = {"busy_timeout": "skipped_busy", "offline": "skipped_offline", "budget_exceeded": "gated_silent"}
 
 
 def _finish(rec: dict, decision: str, reason: str, outcome: str, now: datetime) -> None:

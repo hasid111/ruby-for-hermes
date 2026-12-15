@@ -27,7 +27,7 @@ RAN_DECISIONS = ("ran_noop", "gated_silent", "model_silent", "offer", "question"
 ERROR_FIELDS = ("invalid_model_output", "validator_rejections", "send_failures", "eta_errors", "scan_errors")
 SENT_STATES = ("confirmed", "resolved")
 SCAN_OUTCOMES = ("ok", "partial", "failed", "busy_timeout", "offline", "timeout", "http_error", "model_missing",
-                 "error", "config_invalid")
+                 "budget_exceeded", "error", "config_invalid")
 SCAN_ERROR_OUTCOMES = ("failed", "partial", "error", "config_invalid", "model_missing", "http_error")
 
 

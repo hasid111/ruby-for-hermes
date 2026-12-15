@@ -863,7 +863,7 @@ def stage_connect(conn, night: str, cfg: dict, now: datetime, ctx: dict) -> dict
         counts["attempts"] = res.attempts
     if res.outcome == "invalid_output":
         return {"status": "failed", "reason": "invalid_output", "counts": counts, "tokens": tokens}
-    if res.outcome in ("busy_timeout", "offline", "model_missing"):
+    if res.outcome in ("busy_timeout", "offline", "model_missing", "budget_exceeded"):
         return {"status": "skipped", "reason": res.outcome, "counts": counts, "tokens": tokens}
     if res.outcome != "ok" or not isinstance(res.data, dict):
         return {"status": "failed", "reason": f"router:{res.outcome}", "counts": counts, "tokens": tokens}
