@@ -91,6 +91,7 @@ DEFAULTS = {
     "gpu_lease_path": None,
     "cloud": False,                 # opt-in HTTPS cloud endpoint (OpenAI / OpenRouter); fail-closed
     "cloud_response_format": "json_schema",  # "json_schema" | "prompt" (prompt omits response_format)
+    "cloud_lanes": ["personal"],    # lanes sent to a cloud endpoint; validated always, ignored when cloud is false
     # R7 (all optional; absent = the pre-R7 single endpoint)
     "api_key_env": None,            # NAME of a profile .env variable sent as ``Authorization: Bearer``; never a value
     "context_limit_tokens": None,   # per-request context of this endpoint; None = not checked
@@ -99,6 +100,7 @@ DEFAULTS = {
     "fallbacks": [],
 }
 PRIMARY_LABEL = "primary"
+CLOUD_LANES = ("personal", "business", "work")
 MAX_FALLBACKS = 4
 FALLBACK_REQUIRED = ("label", "base_url", "model")
 FALLBACK_OPTIONAL = ("aliases", "connect_timeout_s", "total_timeout_s", "poll_interval_s", "api_key_env",
@@ -210,6 +212,13 @@ def _num(cfg: dict, key: str, lo: float, hi: float) -> None:
         raise ConfigError(f"{key} must be a number in [{lo}, {hi}]: {v!r}")
 
 
+def allowed_lanes(cfg: dict | None) -> set[str] | None:
+    """Lanes permitted for a cloud endpoint, or ``None`` when ``cloud`` is false (no restriction)."""
+    if not cfg or not cfg.get("cloud"):
+        return None
+    return set(cfg.get("cloud_lanes", DEFAULTS["cloud_lanes"]))
+
+
 def parse_config(doc) -> dict:
     if not isinstance(doc, dict):
         raise ConfigError("router config must be an object")
@@ -242,6 +251,9 @@ def parse_config(doc) -> dict:
             raise ConfigError(f"{key} must be an absolute path")
     if cfg["cloud_response_format"] not in ("json_schema", "prompt"):
         raise ConfigError(f"cloud_response_format must be 'json_schema' or 'prompt': {cfg['cloud_response_format']!r}")
+    lanes = cfg["cloud_lanes"]
+    if not isinstance(lanes, list) or not all(isinstance(x, str) and x in CLOUD_LANES for x in lanes):
+        raise ConfigError(f"cloud_lanes must be a list of lane names from {CLOUD_LANES}: {lanes!r}")
     if cfg["cloud"] and cfg["gpu_lease_path"] is not None:
         raise ConfigError("gpu_lease_path cannot be set when cloud is true")
     if cfg["cloud"] and cfg["api_key_env"] is None:

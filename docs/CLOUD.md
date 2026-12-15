@@ -15,7 +15,10 @@ When `"cloud": true` is set in `router.json`:
 2. **Skips local-model lifecycle checks:** `Router.status()` immediately returns `{"state": "ready"}` without polling `GET /models`, `GET /slots`, or checking a local GPU lease.
 3. **Omits llama.cpp-specific request fields:** `chat_template_kwargs` is omitted from `POST /v1/chat/completions` request bodies (cloud APIs reject it).
 4. **Configurable structured output mode:** `"cloud_response_format"` defaults to `"json_schema"` (sending `response_format: {"type": "json_schema", ...}`). Set `"cloud_response_format": "prompt"` to omit `response_format` entirely for providers or models that do not support `json_schema`; Ruby still parses and validates the returned JSON strictly client-side.
-5. **All-cloud fallback chains:** If `fallbacks` are configured, each fallback entry inherits `cloud` and `cloud_response_format` from the primary config (there is no per-entry `cloud` flag, so a cloud chain is always all-cloud). Each fallback entry must still provide its own `api_key_env`.
+5. **Lane guard (`"cloud_lanes"`):** Defaults to `["personal"]`. In the tick judgment path (`core/ruby/judge_tick.py`), any record whose `lane` is not in `cloud_lanes` (missing `lane` counts as `"work"`), as well as any `work`-lane or `local_only` learned fact, is dropped before `wake.evaluate` and before `prompt.build`. Dropped records are counted under `dropped_by_source["lane_guard"]` and added to `prompt_dropped` in the `ticks` row. When `"cloud"` is `false`, `cloud_lanes` is still validated at config load time but ignored (all lanes pass through unchanged).
+   - > [!NOTE]
+   - > **Follow-up:** `anticipate.py`, `dream.py`, and `scan_tick.py` do not yet enforce `cloud_lanes` and are left for a follow-up change.
+6. **All-cloud fallback chains:** If `fallbacks` are configured, each fallback entry inherits `cloud` and `cloud_response_format` from the primary config (there is no per-entry `cloud` flag, so a cloud chain is always all-cloud). Each fallback entry must still provide its own `api_key_env`.
 
 ## Fail-closed validation rules
 
@@ -28,6 +31,7 @@ When `"cloud": true` is set in `router.json`:
   - When `cloud` is `true`: plain `<NAME>_API_KEY` names matching `^[A-Z][A-Z0-9_]{0,100}_API_KEY$` (such as `OPENROUTER_API_KEY` or `OPENAI_API_KEY`) are also accepted. Names not ending in `_API_KEY` are always rejected.
 - **No local GPU lease:** `gpu_lease_path` must be `null` (there is no local GPU).
 - **Valid `cloud_response_format`:** must be `"json_schema"` or `"prompt"`.
+- **Valid `cloud_lanes`:** must be a list of lane names from `{"personal", "business", "work"}` (default `["personal"]`). Validated even when `cloud` is `false`.
 
 ## Example `router.json` (OpenRouter)
 

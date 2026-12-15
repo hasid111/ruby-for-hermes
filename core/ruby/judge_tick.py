@@ -56,7 +56,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import (acting, actions, caps, changes, commitments, controls, cooldown, findings, handling, judge, learned,
-               patterns, prompt, questions, saferender, sender, snapshot, steering, store, threads, validate, wake)
+               patterns, prompt, questions, router as router_mod, saferender, sender, snapshot, steering, store,
+               threads, validate, wake)
 from .collectors import base
 from .schedule import TZ, WEEKDAY_LANES, band_at, local_day_bounds, to_local, to_utc, weekday_lane_ok
 
@@ -163,11 +164,9 @@ def _cited_refs(conn, payload) -> list[str]:
     return out[:cooldown.MAX_KEYS]
 
 
-def _facts(conn) -> list[dict]:
-    """Active facts for the prompt; S14.1 adds the selection inputs (lane, local_only, confidence, recency, evidence
-    refs) — all already stored, none of them new content."""
+def _facts_from_rows(rows) -> list[dict]:
     out = []
-    for r in learned.active_facts(conn):
+    for r in rows:
         try:
             ev = json.loads(r["evidence_ref"]) if r["evidence_ref"] else []
         except (TypeError, ValueError):
@@ -177,6 +176,18 @@ def _facts(conn) -> list[dict]:
                     "confidence": r["confidence"], "updated_at": r["updated_at"] or r["learned_at"],
                     "evidence_ref": ev if isinstance(ev, list) else [str(ev)]})
     return out
+
+
+def _facts(conn) -> list[dict]:
+    """Active facts for the prompt; S14.1 adds the selection inputs (lane, local_only, confidence, recency, evidence
+    refs) — all already stored, none of them new content."""
+    return _facts_from_rows(learned.active_facts(conn))
+
+
+def _fact_allowed(r, allow_lanes: set[str]) -> bool:
+    if r["local_only"]:
+        return False
+    return (r["lane"] or "work") in allow_lanes
 
 
 def _expires(item: dict, refs: dict, now: datetime) -> datetime:
@@ -209,13 +220,19 @@ def _live_today(conn, now: datetime) -> int:
 
 
 class _Snap:
-    def __init__(self, conn, rec, ccfg, collectors, jcfg, band_name, intake_cfg=None, shadow=False):
+    def __init__(self, conn, rec, ccfg, collectors, jcfg, band_name, intake_cfg=None, shadow=False,
+                 allow_lanes: set[str] | None = None):
         self.conn, self.rec, self.ccfg, self.collectors, self.jcfg, self.band, self.intake_cfg = (
             conn, rec, ccfg, collectors, jcfg, band_name, intake_cfg)
         self.shadow = bool(shadow)
-        self.facts = _facts(conn)
+        self.allow_lanes = set(allow_lanes) if allow_lanes is not None else None
+        self.lane_dropped = 0
+        raw_facts = learned.active_facts(conn)
+        if self.allow_lanes is not None:
+            raw_facts = [r for r in raw_facts if _fact_allowed(r, self.allow_lanes)]
+        self.facts = _facts_from_rows(raw_facts)
         # S13.1 (G2): local_only / WORK-lane facts are rendered to the judge, so the validator's WORK context covers them
-        self.restricted = validate.fact_records(learned.active_facts(conn))
+        self.restricted = validate.fact_records(raw_facts)
         self.profile_hash = prompt.profile_hash(self.facts)
         self.label = ((ccfg or {}).get("lane_labels") or {}).get("work") or validate.DEFAULT_LANE_LABEL
         self.rules = prompt.rules_version(self.label)
@@ -250,6 +267,12 @@ class _Snap:
             records = changes.annotate(self.conn, records, self.jcfg, now, shadow=self.shadow)
         except Exception:  # noqa: BLE001
             records = snap["records"] + cands
+        if self.allow_lanes is not None:
+            kept = [r for r in records if (r.get("lane") or "work") in self.allow_lanes]
+            self.lane_dropped = len(records) - len(kept)
+            records = kept
+        else:
+            self.lane_dropped = 0
         self.last_records = records
         try:  # S14.4: a recently offered timed task entering due-within-3-h wakes the gate
             deferred = list(deferred) + cooldown.wake_times(self.conn, records, now, self.shadow,
@@ -272,7 +295,8 @@ SEND_OUTCOMES = {"confirmed": ("sent", "sent"), "unconfirmed": ("unconfirmed", "
 def run(conn, rec: dict, *, cfg: dict, ccfg: dict, jcfg: dict, router, now: datetime, collectors, clock,
         held=lambda: False, data=None, transport=None, capture: bool = True, intake_cfg: dict | None = None) -> None:
     band_name = band_at(now).name
-    snapper = _Snap(conn, rec, ccfg, collectors, jcfg, band_name, intake_cfg, shadow=cfg.get("mode") == "shadow")
+    snapper = _Snap(conn, rec, ccfg, collectors, jcfg, band_name, intake_cfg, shadow=cfg.get("mode") == "shadow",
+                    allow_lanes=router_mod.allowed_lanes(getattr(router, "cfg", {}) or {}))
     try:
         _run(conn, rec, snapper, cfg=cfg, jcfg=jcfg, router=router, now=now, clock=clock, held=held, data=data,
              transport=transport, band_name=band_name)
@@ -361,8 +385,13 @@ def _run(conn, rec: dict, snapper: "_Snap", *, cfg: dict, jcfg: dict, router, no
                          hint_chars=int(jcfg["pattern_hint_chars"]), lane_label=label,
                          profile_chars=int(jcfg.get("profile_chars", prompt.PROFILE_CHARS)), threads=th,
                          thread_chars=tchars, held_back=hb, steering=steer)
-        rec.update(records_total=p.records_total, records_shown=p.records_shown, prompt_dropped=p.dropped,
-                   dropped_by_source=p.dropped_by_source, profile_facts_total=p.profile_facts_total,
+        dropped_by = dict(p.dropped_by_source)
+        prompt_dropped = p.dropped
+        if snapper.lane_dropped:
+            dropped_by["lane_guard"] = dropped_by.get("lane_guard", 0) + snapper.lane_dropped
+            prompt_dropped += snapper.lane_dropped
+        rec.update(records_total=p.records_total, records_shown=p.records_shown, prompt_dropped=prompt_dropped,
+                   dropped_by_source=dropped_by, profile_facts_total=p.profile_facts_total,
                    profile_facts_shown=p.profile_facts_shown, profile_chars=p.profile_chars,  # S14.1: counts only
                    thread_items_shown=p.thread_items_shown, thread_chars=p.thread_chars)     # S14.4: counts only
         j = judge.judge(router, p, remaining(), offline_grace_s=grace, transport_retries=1)
