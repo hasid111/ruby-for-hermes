@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timezone
 
 from . import planning_firewall as firewall
-from .collectors import base, bills, calendar, mail, notes_apple, notes_obsidian, reminders, todoist, travel, weather
+from .collectors import base, bills, calendar, conduit, mail, notes_apple, notes_obsidian, reminders, todoist, travel, weather
 from .collectors import config as ccfg
 from .collectors import http as chttp
 from .collectors.almanac import make_runner
@@ -106,13 +106,17 @@ def default_collectors(cfg: dict) -> dict:
     alm = cfg.get("almanac") or {}
     runner = make_runner(alm.get("app"), alm.get("bridge_dir"), json_dir=alm.get("json_dir"))
     http = chttp.get_json
+    use_conduit = cfg.get("backend") == "conduit"
+    conduit_sec = cfg.get("conduit") or {}
     readers = {
-        "calendar": lambda sec, now: calendar.collect(sec, now, almanac=runner),
+        "calendar": (lambda sec, now: conduit.collect_calendar(conduit_sec, now)) if use_conduit
+        else (lambda sec, now: calendar.collect(sec, now, almanac=runner)),
         "travel": lambda sec, now, events: travel.collect(sec, now, events, almanac=runner,
                                                           geocode=travel.Nominatim(http),
                                                           route=travel.make_osrm_route(http)),
         "todoist": lambda sec, now: todoist.collect(sec, now, http=http),
-        "reminders": lambda sec, now: reminders.collect(sec, now, almanac=runner),
+        "reminders": (lambda sec, now: conduit.collect_reminders(conduit_sec, now)) if use_conduit
+        else (lambda sec, now: reminders.collect(sec, now, almanac=runner)),
         "weather": lambda sec, now: weather.collect(sec, now, http=http),
         "bills": lambda sec, now: bills.collect(sec, now),
         "mail": lambda sec, now: mail.collect(sec, now),

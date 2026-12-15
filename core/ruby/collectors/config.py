@@ -25,6 +25,7 @@ LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 &-]{0,23}$")  # = ruby.validate.L
 SCHEMA = "ruby-collectors/v1"
 FILE_NAME = "collectors.json"
 SOURCES = ("calendar", "travel", "todoist", "reminders", "weather", "bills", "mail")
+BACKENDS = ("almanac", "conduit")
 
 DEFAULT_TIMEOUTS = {"default": 20, "calendar": 35, "travel": 30, "todoist": 20, "reminders": 35, "weather": 20,
                     "bills": 5, "mail": 10, "notes_obsidian": 10, "notes_apple": 30}
@@ -52,10 +53,13 @@ DEFAULTS = {
     "notes_apple": {"folders": {}, "unmapped_lane": STRICT_LANE, "exclude_folders": ["Recently Deleted"],
                     "since_h": 24, "recent": 10, "limit": 50, "per_note_chars": 1500, "total_chars": 12000,
                     "scan_since_h": 720, "scan_limit": 200, "scan_total_chars": 120000, "scan_timeout_s": 150},
+    "conduit": {"db": None, "calendars": {}, "reminders_lists": {}, "unmapped_lane": STRICT_LANE,
+                "horizon_h": 24, "limit": 300},
 }
 NOTES_INTS = ("recent", "limit", "per_note_chars", "total_chars", "max_file_bytes", "scan_limit", "scan_total_chars")
 MAPPING_KEYS = {"calendar": ("lanes", "accounts"), "todoist": ("projects",), "reminders": ("lists",),
-                "mail": ("accounts",), "notes_obsidian": ("folders",), "notes_apple": ("folders",)}
+                "mail": ("accounts",), "notes_obsidian": ("folders",), "notes_apple": ("folders",),
+                "conduit": ("calendars", "reminders_lists")}
 
 
 class ConfigError(ValueError):
@@ -92,7 +96,8 @@ def _merge(default: dict, given: dict) -> dict:
     out = copy.deepcopy(default)
     for k, v in given.items():
         if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("lanes", "accounts", "projects",
-                                                                                "lists", "folders"):
+                                                                                "lists", "folders", "calendars",
+                                                                                "reminders_lists"):
             out[k] = _merge(out[k], v)
         else:
             out[k] = v
@@ -130,7 +135,10 @@ def parse(doc) -> dict:
         raise ConfigError("collectors config must be an object")
     if doc.get("schema", SCHEMA) != SCHEMA:
         raise ConfigError(f"schema must be {SCHEMA}")
-    cfg: dict = {"schema": SCHEMA}
+    backend = doc.get("backend", "almanac")
+    if backend not in BACKENDS:
+        raise ConfigError(f"backend must be one of {BACKENDS}")
+    cfg: dict = {"schema": SCHEMA, "backend": backend}
     timeouts = doc.get("timeouts_s", {})
     if not isinstance(timeouts, dict) or not all(_is_num(v) and v > 0 for v in timeouts.values()):
         raise ConfigError("timeouts_s must map source -> positive seconds")
@@ -161,6 +169,14 @@ def parse(doc) -> dict:
         for kind, source in NOTES_KINDS.items():
             if kind in nd and nd.get("enabled", True) is not False:
                 sections[source] = nd[kind]
+    if "conduit" in doc:
+        cd = doc["conduit"]
+        if not isinstance(cd, dict):
+            raise ConfigError("conduit must be an object")
+        unknown = {k for k in cd if not k.startswith("_")} - set(DEFAULTS["conduit"]) - {"enabled"}
+        if unknown:
+            raise ConfigError(f"conduit: unknown keys {sorted(unknown)}")
+        sections["conduit"] = cd
     for source, given in sections.items():
         if not isinstance(given, dict):
             raise ConfigError(f"{source} must be an object")
@@ -199,6 +215,13 @@ def parse(doc) -> dict:
             for k in ("lat", "lon"):
                 if sec[k] is not None and not _is_num(sec[k]):
                     raise ConfigError(f"weather.{k} must be a number or null")
+        if source == "conduit":
+            if sec["db"] is not None and (not isinstance(sec["db"], str) or not sec["db"].strip()):
+                raise ConfigError("conduit.db must be a path string or null")
+            if not _is_num(sec["horizon_h"]) or sec["horizon_h"] <= 0:
+                raise ConfigError("conduit.horizon_h must be a positive number")
+            if isinstance(sec["limit"], bool) or not isinstance(sec["limit"], int) or sec["limit"] < 0:
+                raise ConfigError("conduit.limit must be a non-negative integer")
         cfg[source] = sec
     if (cfg.get('calendar', {}).get('provider') == 'hermes' and enabled(cfg, 'calendar')
             and (enabled(cfg, 'travel') or 'json_dir' in cfg['almanac'])):
