@@ -89,6 +89,33 @@ def test_allowed_lanes_local_vs_cloud():
     assert router.allowed_lanes(None) is None
 
 
+def test_lane_guard_modes():
+    local_base = {"model": MODEL}
+    cloud_base = {
+        "cloud": True,
+        "base_url": "https://openrouter.ai/api",
+        "model": MODEL,
+        "api_key_env": "OPENROUTER_API_KEY",
+    }
+
+    assert router.allowed_lanes(router.parse_config({**local_base, "lane_guard": "auto"})) is None
+    assert router.allowed_lanes(router.parse_config({**local_base, "lane_guard": "on"})) == {"personal"}
+    assert router.allowed_lanes(router.parse_config({**local_base, "lane_guard": "off"})) is None
+
+    assert router.allowed_lanes(router.parse_config({**cloud_base, "lane_guard": "auto"})) == {"personal"}
+    assert router.allowed_lanes(router.parse_config({**cloud_base, "lane_guard": "on"})) == {"personal"}
+    assert router.allowed_lanes(router.parse_config({**cloud_base, "lane_guard": "off"})) is None
+
+    custom = router.parse_config({**local_base, "lane_guard": "on", "cloud_lanes": ["personal", "business"]})
+    assert router.allowed_lanes(custom) == {"personal", "business"}
+
+
+@pytest.mark.parametrize("bad", ["enabled", "yes", "", None, True, False, 123, []])
+def test_lane_guard_validation_rejects_invalid(bad):
+    with pytest.raises(router.ConfigError):
+        router.parse_config({"model": MODEL, "lane_guard": bad})
+
+
 @pytest.mark.parametrize("bad", ["personal", None, 123, {}, ["home"], ["personal", "unknown"], [1], [None]])
 @pytest.mark.parametrize("cloud", [False, True])
 def test_cloud_lanes_validation_rejects_invalid(bad, cloud):
