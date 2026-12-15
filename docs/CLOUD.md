@@ -1,0 +1,63 @@
+# Cloud Model Endpoint (Opt-In)
+
+By default, Ruby's model router (`core/ruby/router.py`) only connects to a local `llama.cpp` server on loopback (`127.0.0.1`, `::1`, `localhost`) or an explicitly allow-listed private IP. Public DNS names and public IP addresses are refused.
+
+Setting `"cloud": true` in `router.json` is an **explicit, fail-closed opt-in** that allows Ruby to call an OpenAI-compatible cloud HTTPS endpoint (such as OpenRouter or OpenAI).
+
+> [!WARNING]
+> **Privacy warning:** Ruby's extraction and judgment prompts include collected **mail, calendar, and notes** content from your profile. When `"cloud": true` is enabled, this content leaves your machine and is sent to the configured third-party cloud API provider. Only enable cloud mode if you understand and accept your provider's data-handling and retention policies.
+
+## What cloud mode does
+
+When `"cloud": true` is set in `router.json`:
+
+1. **Allows public HTTPS hosts:** `base_url` may be a public DNS name or public IP without listing it in `allowed_hosts`.
+2. **Skips local-model lifecycle checks:** `Router.status()` immediately returns `{"state": "ready"}` without polling `GET /models`, `GET /slots`, or checking a local GPU lease.
+3. **Omits llama.cpp-specific request fields:** `chat_template_kwargs` is omitted from `POST /v1/chat/completions` request bodies (cloud APIs reject it).
+4. **Configurable structured output mode:** `"cloud_response_format"` defaults to `"json_schema"` (sending `response_format: {"type": "json_schema", ...}`). Set `"cloud_response_format": "prompt"` to omit `response_format` entirely for providers or models that do not support `json_schema`; Ruby still parses and validates the returned JSON strictly client-side.
+5. **All-cloud fallback chains:** If `fallbacks` are configured, each fallback entry inherits `cloud` and `cloud_response_format` from the primary config (there is no per-entry `cloud` flag, so a cloud chain is always all-cloud). Each fallback entry must still provide its own `api_key_env`.
+
+## Fail-closed validation rules
+
+`parse_config` raises `ConfigError` if any of the following fail:
+
+- **HTTPS required:** `base_url` must use `https://` (`http://` and other schemes are rejected). URLs with embedded credentials (`user:pass@host`) are rejected.
+- **API key required:** `api_key_env` must be set (cannot be `null`). The named environment variable is read from the profile `.env` file at runtime; if missing or unusable, requests are never sent unauthenticated.
+- **Key name format:**
+  - When `cloud` is `false` (default): only `HERMES_PROVIDER_<...>_API_KEY` names are accepted.
+  - When `cloud` is `true`: plain `<NAME>_API_KEY` names matching `^[A-Z][A-Z0-9_]{0,100}_API_KEY$` (such as `OPENROUTER_API_KEY` or `OPENAI_API_KEY`) are also accepted. Names not ending in `_API_KEY` are always rejected.
+- **No local GPU lease:** `gpu_lease_path` must be `null` (there is no local GPU).
+- **Valid `cloud_response_format`:** must be `"json_schema"` or `"prompt"`.
+
+## Example `router.json` (OpenRouter)
+
+Place this in `<ruby data dir>/router.json` and set `OPENROUTER_API_KEY=...` in your profile `.env` file:
+
+```json
+{
+ "schema": "ruby-router/v1",
+ "cloud": true,
+ "base_url": "https://openrouter.ai/api",
+ "model": "anthropic/claude-sonnet-4",
+ "api_key_env": "OPENROUTER_API_KEY",
+ "cloud_response_format": "json_schema",
+ "connect_timeout_s": 5,
+ "total_timeout_s": 120,
+ "temperature": 0.2,
+ "top_p": 0.9,
+ "top_k": 20,
+ "max_tokens": 1024,
+ "enable_thinking": false,
+ "gpu_lease_path": null
+}
+```
+
+## Reverting to a local endpoint
+
+To switch back to a local `llama.cpp` server:
+
+1. Set `"cloud": false` (or remove the `"cloud"` and `"cloud_response_format"` keys).
+2. Set `"base_url"` back to your loopback or allow-listed private address (for example `"http://127.0.0.1:18080"`).
+3. Set `"model"` to the local model id advertised by `GET /models`.
+4. Set `"api_key_env": null` (or to a `HERMES_PROVIDER_<...>_API_KEY` name if your local relay requires auth).
+5. Restore `"gpu_lease_path"` if you use a local GPU lease file.
