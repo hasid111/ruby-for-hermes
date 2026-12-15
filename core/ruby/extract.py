@@ -25,7 +25,7 @@ from . import learned, scanner, store, verbatim
 PROMPT_VERSION = "extract-v3"  # v3 (S14): kind energy (what drains / energises the person, in their own words)
 KINDS = ("want", "commitment", "deadline", "preference", "routine", "person_context", "energy")
 PROFILE_KINDS = {"preference": "preference", "routine": "routine", "person_context": "person", "energy": "energy"}
-STOP_OUTCOMES = ("offline", "busy_timeout", "model_missing", "error")  # stop all model work this scan
+STOP_OUTCOMES = ("offline", "busy_timeout", "model_missing", "budget_exceeded", "error")  # stop all model work this scan
 DUE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$")
 MAX_ITEMS = 20
 TEXT_MAX_CHARS = 240

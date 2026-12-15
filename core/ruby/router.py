@@ -73,16 +73,23 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import math
+import os
 import re
 import socket
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from . import win_io
+
 SCHEMA = "ruby-router/v1"
 FILE_NAME = "router.json"
-OUTCOMES = ("ok", "busy_timeout", "offline", "timeout", "http_error", "invalid_output", "model_missing", "error")
+OUTCOMES = ("ok", "busy_timeout", "offline", "timeout", "http_error", "invalid_output", "model_missing",
+            "budget_exceeded", "error")
 MAX_TEMPERATURE = 0.5
 MAX_TOKENS_CEILING = 4096
 MAX_RESPONSE_BYTES = 2_000_000
@@ -115,6 +122,10 @@ DEFAULTS = {
     "cloud": False,                 # opt-in HTTPS cloud endpoint (OpenAI / OpenRouter); fail-closed
     "cloud_response_format": "json_schema",  # "json_schema" | "prompt" (prompt omits response_format)
     "cloud_lanes": ["personal"],    # lanes sent to a cloud endpoint; validated always, ignored when cloud is false
+    "budget_usd_month": None,       # float > 0, or None (no monthly spend cap)
+    "price_in_per_mtok": 0.0,       # USD per million prompt tokens
+    "price_out_per_mtok": 0.0,      # USD per million completion tokens
+    "budget_state_file": None,      # path to spend ledger; None -> <data_dir>/router_spend.json
     # R7 (all optional; absent = the pre-R7 single endpoint)
     "api_key_env": None,            # NAME of a profile .env variable sent as ``Authorization: Bearer``; never a value
     "context_limit_tokens": None,   # per-request context of this endpoint; None = not checked
@@ -312,6 +323,17 @@ def parse_config(doc) -> dict:
         raise ConfigError(f"hermes is only used by the {HERMES_CLIENT} client")
     if cfg["client"] == LOCAL_CLIENT:
         _check_local(doc, cfg)
+    cap = cfg["budget_usd_month"]
+    if cap is not None:
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or cap <= 0:
+            raise ConfigError(f"budget_usd_month must be a positive number or null: {cap!r}")
+    for key in ("price_in_per_mtok", "price_out_per_mtok"):
+        v = cfg[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            raise ConfigError(f"{key} must be a non-negative number: {v!r}")
+    bsf = cfg["budget_state_file"]
+    if bsf is not None and (not isinstance(bsf, str) or not bsf.strip()):
+        raise ConfigError(f"budget_state_file must be a non-empty string or null: {bsf!r}")
     cfg["fallbacks"] = _parse_fallbacks(cfg)
     return cfg
 
@@ -467,10 +489,84 @@ def load_config(data_dir: Path) -> dict:
     # R7: where ``api_key_env`` names are looked up — the profile ``.env`` (the data dir's parent, as
     # ``paths.profile_home``), read with ``sender.read_env`` exactly like the Telegram token. Not a router.json key.
     cfg[ENV_FILE_KEY] = str(Path(data_dir).expanduser().parent / ".env")
+    cfg[BUDGET_STATE_FILE_KEY] = str(Path(data_dir).expanduser() / "router_spend.json")
     return cfg
 
 
 ENV_FILE_KEY = "_env_file"
+BUDGET_STATE_FILE_KEY = "_budget_state_file"
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _month_key(now: datetime) -> str:
+    dt = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m")
+
+
+def budget_ledger_path(cfg: dict, default_file: str | None = None) -> Path | None:
+    """Resolve the monthly spend ledger path from config or ``load_config``'s private default."""
+    raw = cfg.get("budget_state_file")
+    if raw is not None:
+        return Path(raw).expanduser()
+    if default_file is not None:
+        return Path(default_file)
+    return None
+
+
+def _read_ledger_doc(path: Path) -> dict:
+    """Read and parse the spend ledger JSON. Missing file -> ``{}``. Corrupt / link -> ``ValueError``."""
+    if win_io.is_link(path):
+        raise ValueError("budget_state_error")
+    try:
+        fd = win_io.open_file(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise ValueError("budget_state_error") from exc
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            raw = fh.read()
+        doc = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("budget_state_error") from exc
+    if not isinstance(doc, dict):
+        raise ValueError("budget_state_error")
+    return doc
+
+
+def _month_entry(doc: dict, month: str) -> dict:
+    raw = doc.get(month)
+    if raw is None:
+        return {"usd": 0.0, "in": 0, "out": 0, "calls": 0}
+    if not isinstance(raw, dict):
+        raise ValueError("budget_state_error")
+    usd = raw.get("usd", 0.0)
+    if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd) or usd < 0:
+        raise ValueError("budget_state_error")
+    out = {"usd": float(usd)}
+    for k in ("in", "out", "calls"):
+        v = raw.get(k, 0)
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise ValueError("budget_state_error")
+        out[k] = v
+    return out
+
+
+def read_spend(cfg: dict, *, now: datetime | None = None,
+               default_file: str | None = None) -> tuple[dict | None, str | None]:
+    """Read current UTC month spend from the ledger. Returns ``(entry, error_code)``."""
+    path = budget_ledger_path(cfg, default_file)
+    if path is None:
+        return None, "budget_state_error"
+    month = _month_key(now or _utc_now())
+    try:
+        doc = _read_ledger_doc(path)
+        return _month_entry(doc, month), None
+    except ValueError:
+        return None, "budget_state_error"
 
 
 # ---------- JSON schema subset validator (stdlib) ----------
@@ -700,9 +796,10 @@ def _fails_over(res: RouterResult) -> bool:
 
 class Router:
     def __init__(self, cfg: dict, *, transport=None, clock=time.monotonic, sleep=time.sleep, gpu_lease=None,
-                 health: HealthMemory | None = None, local_transport=None, hermes=None):
+                 health: HealthMemory | None = None, local_transport=None, hermes=None, utc_now=None):
         cfg = dict(cfg)
         env_file = cfg.pop(ENV_FILE_KEY, None)   # set by load_config only; never a router.json key
+        budget_file = cfg.pop(BUDGET_STATE_FILE_KEY, None)
         self.cfg = parse_config(cfg)
         # Beta 6 T3: the opt-in openai-local client has its own raw-bytes loopback transport and never the llama.cpp
         # one (so an injected legacy transport cannot carry its requests anywhere else).
@@ -739,6 +836,8 @@ class Router:
         self.transport = transport or http_transport
         self.clock = clock
         self.sleep = sleep
+        self.utc_now = utc_now or _utc_now
+        self._budget_file = budget_ledger_path(self.cfg, budget_file)
         if gpu_lease is None and self.cfg.get("gpu_lease_path"):
             gpu_lease = file_gpu_lease(Path(self.cfg["gpu_lease_path"]).expanduser())
         self.gpu_lease = gpu_lease or (lambda: False)
@@ -756,11 +855,13 @@ class Router:
             for label, shares, sub in chain_configs(self.cfg):
                 if env_file:
                     sub[ENV_FILE_KEY] = env_file
+                if budget_file:
+                    sub[BUDGET_STATE_FILE_KEY] = budget_file
                 # GPU lease per endpoint: an entry on the primary's GPU (shares_primary_gpu, the default) waits on the
                 # same lease; an entry on another GPU ignores it (it has no lease of its own).
                 lease = self.gpu_lease if shares else (lambda: False)
                 ep = Router(sub, transport=self.transport, clock=clock, sleep=sleep, gpu_lease=lease,
-                            health=self.health)
+                            health=self.health, utc_now=self.utc_now)
                 ep.label = label
                 self.chain.append((label, ep))
 
@@ -984,6 +1085,65 @@ class Router:
                                     offline_retries=offline_retries, last_error=last_error)
             self.sleep(min(self.cfg["poll_interval_s"], remaining))
 
+    def _check_budget(self) -> RouterResult | None:
+        cap = self.cfg["budget_usd_month"]
+        if cap is None:
+            return None
+        if self._budget_file is None:
+            return RouterResult("budget_exceeded", error="budget_state_error", sampler=self.sampler)
+        entry, err = read_spend(self.cfg, now=self.utc_now(), default_file=str(self._budget_file))
+        if err is not None:
+            return RouterResult("budget_exceeded", error=err, sampler=self.sampler)
+        if entry["usd"] >= float(cap):
+            return RouterResult("budget_exceeded", error="month_cap", sampler=self.sampler)
+        return None
+
+    def _record_spend(self, res: RouterResult) -> None:
+        cap = self.cfg["budget_usd_month"]
+        if cap is None or self._budget_file is None:
+            return
+        cost = (
+            (int(res.tokens_in) / 1_000_000.0) * float(self.cfg["price_in_per_mtok"])
+            + (int(res.tokens_out) / 1_000_000.0) * float(self.cfg["price_out_per_mtok"])
+        )
+        month = _month_key(self.utc_now())
+        path = self._budget_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = path.with_name(f".{path.name}.lock")
+        fd = win_io.open_file(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            win_io.lock(fd, exclusive=True, blocking=True)
+            doc = _read_ledger_doc(path)
+            cur = _month_entry(doc, month)
+            doc[month] = {
+                "usd": cur["usd"] + cost,
+                "in": cur["in"] + int(res.tokens_in),
+                "out": cur["out"] + int(res.tokens_out),
+                "calls": cur["calls"] + 1,
+            }
+            tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+                    json.dump(doc, fh, indent=1, sort_keys=True)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                if win_io.is_link(path):
+                    raise ValueError("budget_state_error")
+                win_io.replace(tmp_path, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp_path)
+                except FileNotFoundError:
+                    pass
+                raise
+            win_io.sync_dir(path.parent, nofollow=False)
+        finally:
+            try:
+                win_io.unlock(fd)
+            finally:
+                os.close(fd)
+
     def complete(self, messages: list[dict], schema: dict, schema_name: str = "ruby", deadline_s: float = 0.0, *,
                  offline_grace_s: float | None = None, transport_retries: int = 0, purpose: str | None = None,
                  restricted: bool = True) -> RouterResult:
@@ -994,6 +1154,9 @@ class Router:
         body, or an error tagged ``ruby_phase = "response"``) is never re-sent. ``purpose`` / ``restricted`` are read
         by the hermes client only (the consent scope, and whether WORK / local-only content is in ``messages``)."""
         try:
+            blocked = self._check_budget()
+            if blocked is not None:
+                return blocked
             if self.hermes is not None:
                 return self._complete_hermes(messages, schema, deadline_s, offline_grace_s, purpose, restricted)
             retries = max(0, min(1, int(transport_retries)))
@@ -1003,8 +1166,11 @@ class Router:
                 res = self._run_chain(end, offline_grace_s, need, lambda ep, left, grace, cap: ep._complete(
                     messages, schema, schema_name, left, grace, retries, cap), request=True)
                 self.answered[res.endpoint or "none"] = self.answered.get(res.endpoint or "none", 0) + 1
-                return res
-            return self._complete(messages, schema, schema_name, deadline_s, offline_grace_s, retries)
+            else:
+                res = self._complete(messages, schema, schema_name, deadline_s, offline_grace_s, retries)
+            if res.outcome == "ok":
+                self._record_spend(res)
+            return res
         except Exception as exc:  # noqa: BLE001 — never raise into the tick
             return RouterResult("error", error=type(exc).__name__, sampler=self.sampler)
 

@@ -56,6 +56,43 @@ Place this in `<ruby data dir>/router.json` and set `OPENROUTER_API_KEY=...` in 
 }
 ```
 
+## Monthly spend cap
+
+To enforce a hard monthly spending ceiling at the router (the single chokepoint for tick, scan, dream, and bench), set `budget_usd_month` and the token price keys in `router.json`:
+
+- **`budget_usd_month`**: Positive number (USD) or `null` (default `null` = no cap, no ledger written).
+- **`price_in_per_mtok`**: USD per **million prompt tokens** (default `0.0`, must be `>= 0`).
+- **`price_out_per_mtok`**: USD per **million completion tokens** (default `0.0`, must be `>= 0`).
+- **`budget_state_file`**: Path to the spend ledger JSON, or `null` (default `null` = `<data dir>/router_spend.json`).
+
+### Behaviour
+
+- **UTC month boundary:** Spend is tracked in `budget_state_file` keyed by UTC month (`YYYY-MM`, e.g. `"2026-12"`). When the UTC month rolls over, spend starts at `$0.0000` for the new month.
+- **Cost accounting:** Only successful completions (`outcome == "ok"`) add `in / 1e6 * price_in_per_mtok + out / 1e6 * price_out_per_mtok` to the current month's total and increment `calls`. Failed calls (`offline`, `timeout`, `http_error`, `invalid_output`, etc.) add no cost.
+- **Fail-closed enforcement:** Checked in `Router.complete()` **before any network call** (before `wait_ready`):
+  - If the current UTC month's spend is `>= budget_usd_month`, `Router.complete()` immediately returns `RouterResult("budget_exceeded", error="month_cap")` without touching the network or ledger.
+  - If `budget_state_file` exists (or is a symlink) and cannot be read or parsed, `Router.complete()` immediately returns `RouterResult("budget_exceeded", error="budget_state_error")` — it never spends money blind.
+  - A missing ledger file means `$0.0000` spent this month.
+- **Worked example (`deepseek/deepseek-v4.1-flash-1214` at `$0.10` / `$0.40` per Mtok, `$2.00` cap):**
+
+```json
+{
+ "schema": "ruby-router/v1",
+ "cloud": true,
+ "base_url": "https://openrouter.ai/api",
+ "model": "deepseek/deepseek-v4.1-flash-1214",
+ "api_key_env": "OPENROUTER_API_KEY",
+ "cloud_response_format": "json_schema",
+ "budget_usd_month": 2.00,
+ "price_in_per_mtok": 0.10,
+ "price_out_per_mtok": 0.40,
+ "budget_state_file": null
+}
+```
+
+Inspect current spend anytime (read-only) with `rubyctl.py status`, which prints:
+`budget: $0.0012 / $2.00 this month (UTC); 3 calls`
+
 ## Reverting to a local endpoint
 
 To switch back to a local `llama.cpp` server:

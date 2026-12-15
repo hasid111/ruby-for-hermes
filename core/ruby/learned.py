@@ -45,7 +45,7 @@ FACT_MAX_CHARS = 240
 DEFAULT_REVIEW_DAYS = 30
 MEMORY_DELIMITER = re.compile(r"(?m)^\s*§\s*$")
 PROMPT_VERSION = "memory-v2"  # v2 (S14): category energy
-STOP_OUTCOMES = ("offline", "busy_timeout", "model_missing", "error")
+STOP_OUTCOMES = ("offline", "busy_timeout", "model_missing", "budget_exceeded", "error")
 RETIRE_REASONS = ("decayed", "contradicted", "thumbs_down", "secret")
 RETIRED_TOMBSTONES = ("contradicted", "thumbs_down", "secret")  # a decayed fact may be learned again
 

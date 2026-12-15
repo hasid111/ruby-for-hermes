@@ -25,7 +25,7 @@ from .schedule import band_at
 
 LABELS = ("silent", "offer", "question")
 LANES = ("personal", "business", "work")
-UNAVAILABLE = ("busy_timeout", "offline", "timeout", "http_error", "model_missing", "error")
+UNAVAILABLE = ("busy_timeout", "offline", "timeout", "http_error", "model_missing", "budget_exceeded", "error")
 BASELINE_BUCKETS = ("leave_by", "event_60m", "bill_overdue", "bill_due_today", "task_overdue")
 DEFAULT_SET = Path("bench") / "labelled.jsonl"
 

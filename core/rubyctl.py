@@ -1789,6 +1789,27 @@ def budgets_report(data: Path, now=None) -> str:
             f"in flight {b['in_flight']}; asks {state}")
 
 
+def router_budget_report(data: Path, now=None) -> str | None:
+    """Monthly router spend cap line for ``status`` when ``budget_usd_month`` is configured. Read-only."""
+    from datetime import timezone
+
+    from ruby import router as rrouter
+
+    try:
+        rcfg = rrouter.load_config(data)
+    except rrouter.ConfigError:
+        return None
+    cap = rcfg.get("budget_usd_month")
+    if cap is None:
+        return None
+    now = now or datetime.now(timezone.utc)
+    entry, err = rrouter.read_spend(rcfg, now=now, default_file=rcfg.get(rrouter.BUDGET_STATE_FILE_KEY))
+    if err is not None or entry is None:
+        return f"budget: unreadable ({err or 'budget_state_error'}) / ${float(cap):.2f} this month (UTC)"
+    calls = int(entry["calls"])
+    return f"budget: ${entry['usd']:.4f} / ${float(cap):.2f} this month (UTC); {calls} calls"
+
+
 def prompt_report(data: Path) -> str:
     """S14.1 ``status`` line: the last judged tick's prompt budget (counts only). Read-only: never creates or migrates
     the store."""
@@ -3014,6 +3035,9 @@ def main() -> int:
             print(mission_line(P))
             print(mission_actions_line(P))
             print(budgets_report(data))
+            budget_line = router_budget_report(data)
+            if budget_line:
+                print(budget_line)
             print(prompt_report(data))
             print(follow_report(data))
             print(rhythm_report(data))
