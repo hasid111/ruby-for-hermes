@@ -11,6 +11,9 @@ from ruby import snapshot
 from ruby.collectors import calendar, conduit, config as ccfg
 
 SCHEMA_SQL = """
+CREATE TABLE devices (
+    id TEXT, name TEXT, last_seen TEXT, sharing TEXT
+);
 CREATE TABLE calendars (
     device TEXT, id TEXT, title TEXT, kind TEXT, color TEXT, source TEXT,
     writable INTEGER, shared INTEGER, is_default INTEGER, position INTEGER
@@ -31,9 +34,16 @@ CREATE TABLE reminders (
 """
 
 
-def _make_db(path: Path, *, calendars=(), events=(), reminders=()) -> Path:
+def _make_db(path: Path, *, devices=(), calendars=(), events=(), reminders=(), include_devices=True) -> Path:
     conn = sqlite3.connect(path)
     conn.executescript(SCHEMA_SQL)
+    if not include_devices:
+        conn.execute("DROP TABLE devices")
+    elif devices:
+        conn.executemany(
+            "INSERT INTO devices (id, name, last_seen, sharing) VALUES (?, ?, ?, ?)",
+            devices,
+        )
     conn.executemany(
         "INSERT INTO calendars (device, id, title, kind) VALUES (?, ?, ?, ?)",
         calendars,
@@ -226,9 +236,140 @@ def test_config_conduit_validation():
     with pytest.raises(ccfg.ConfigError):
         ccfg.parse({"schema": "ruby-collectors/v1", "backend": "conduit",
                     "conduit": {"calendars": {"Home": "bogus"}}})
+    for bad_dev in ("", "   ", 123, True):
+        with pytest.raises(ccfg.ConfigError):
+            ccfg.parse({"schema": "ruby-collectors/v1", "backend": "conduit",
+                        "conduit": {"device": bad_dev}})
 
     parsed = ccfg.parse({"schema": "ruby-collectors/v1", "backend": "conduit", "conduit": {}})
     assert parsed["conduit"] == {
-        "db": None, "calendars": {}, "reminders_lists": {},
+        "db": None, "device": None, "calendars": {}, "reminders_lists": {},
         "unmapped_lane": "work", "horizon_h": 24, "limit": 300,
     }
+    parsed_dev = ccfg.parse({"schema": "ruby-collectors/v1", "backend": "conduit",
+                             "conduit": {"device": "dev-1"}})
+    assert parsed_dev["conduit"]["device"] == "dev-1"
+
+
+def test_collect_calendar_picks_freshest_device_and_dedupes(tmp_path):
+    # Regression for 10 rows / 3 unique refs across two devices: freshest device wins and refs are deduped.
+    db = _make_db(
+        tmp_path / "multi.sqlite3",
+        devices=[
+            ("stale-dev", "Old iPhone", "2026-11-04T02:33:25+00:00", '{"calendar":"full","details":false}'),
+            ("fresh-dev", "New iPhone", "2026-11-23T13:55:00+00:00", '{"calendar":"full","details":true}'),
+        ],
+        calendars=[
+            ("stale-dev", "c-work", "Work", "event"),
+            ("fresh-dev", "c-work", "Work", "event"),
+        ],
+        events=[
+            # Fresh device: 5 rows covering 3 unique (id, occurrence) refs
+            ("fresh-dev", "e1", "c-work", "Fresh Standup", "2026-11-23T10:00:00-05:00",
+             "2026-11-23T10:30:00-05:00", 0, "Room A", 1),
+            ("fresh-dev", "e1", "c-work", "Fresh Standup", "2026-11-23T10:00:00-05:00",
+             "2026-11-23T10:30:00-05:00", 0, "Room A", 1),
+            ("fresh-dev", "e2", "c-work", "Fresh 1:1", "2026-11-23T11:00:00-05:00",
+             "2026-11-23T11:30:00-05:00", 0, "Zoom", 0),
+            ("fresh-dev", "e3", "c-work", "Fresh Review", "2026-11-23T14:00:00-05:00",
+             "2026-11-23T15:00:00-05:00", 0, "Room B", 0),
+            ("fresh-dev", "e3", "c-work", "Fresh Review", "2026-11-23T14:00:00-05:00",
+             "2026-11-23T15:00:00-05:00", 0, "Room B", 0),
+            # Stale device: 5 rows (same 3 refs + extra stale-only event) -> must be completely ignored
+            ("stale-dev", "e1", "c-work", "Stale Standup", "2026-11-23T10:00:00-05:00",
+             "2026-11-23T10:30:00-05:00", 0, None, 1),
+            ("stale-dev", "e2", "c-work", "Stale 1:1", "2026-11-23T11:00:00-05:00",
+             "2026-11-23T11:30:00-05:00", 0, None, 0),
+            ("stale-dev", "e3", "c-work", "Stale Review", "2026-11-23T14:00:00-05:00",
+             "2026-11-23T15:00:00-05:00", 0, None, 0),
+            ("stale-dev", "e-stale-only", "c-work", "Deleted Meeting", "2026-11-23T16:00:00-05:00",
+             "2026-11-23T16:30:00-05:00", 0, None, 0),
+            ("stale-dev", "e1", "c-work", "Stale Standup", "2026-11-23T10:00:00-05:00",
+             "2026-11-23T10:30:00-05:00", 0, None, 1),
+        ],
+    )
+    res = conduit.collect_calendar({"db": str(db), "calendars": {"Work": "work"}}, NOW)
+    assert res.coverage == {"source": "calendar", "ok": True, "error": None, "n": len(res.records)}
+    assert len(res.records) == 3
+    assert len({r["ref"] for r in res.records}) == 3
+    assert [r["title"] for r in res.records] == ["Fresh Standup", "Fresh 1:1", "Fresh Review"]
+    assert all("Stale" not in r["title"] and r["event_id"] != "e-stale-only" for r in res.records)
+
+
+def test_collect_calendar_device_override_picks_explicit_device(tmp_path):
+    db = _make_db(
+        tmp_path / "override.sqlite3",
+        devices=[
+            ("stale-dev", "Old", 1000, "{}"),
+            ("fresh-dev", "New", 2000, "{}"),
+        ],
+        calendars=[("stale-dev", "c1", "Work", "event"), ("fresh-dev", "c1", "Work", "event")],
+        events=[
+            ("stale-dev", "e1", "c1", "From Stale", "2026-11-23T10:00:00-05:00",
+             "2026-11-23T10:30:00-05:00", 0, None, 0),
+            ("fresh-dev", "e1", "c1", "From Fresh", "2026-11-23T10:00:00-05:00",
+             "2026-11-23T10:30:00-05:00", 0, None, 0),
+        ],
+    )
+    res = conduit.collect_calendar({"db": str(db), "device": "stale-dev"}, NOW)
+    assert res.coverage == {"source": "calendar", "ok": True, "error": None, "n": len(res.records)}
+    assert [r["title"] for r in res.records] == ["From Stale"]
+
+
+def test_collect_calendar_devices_missing_or_uncomparable_falls_back_and_dedupes(tmp_path):
+    events = [
+        ("dev1", "e1", "c1", "Standup", "2026-11-23T10:00:00-05:00", "2026-11-23T10:30:00-05:00", 0, None, 0),
+        ("dev2", "e1", "c1", "Standup", "2026-11-23T10:00:00-05:00", "2026-11-23T10:30:00-05:00", 0, None, 0),
+    ]
+    cals = [("dev1", "c1", "Work", "event"), ("dev2", "c1", "Work", "event")]
+
+    # Empty devices table -> fallback + dedupe
+    db_empty = _make_db(tmp_path / "empty_dev.sqlite3", devices=[], calendars=cals, events=events)
+    res_empty = conduit.collect_calendar({"db": str(db_empty)}, NOW)
+    assert res_empty.coverage == {"source": "calendar", "ok": True, "error": None, "n": len(res_empty.records)}
+    assert len(res_empty.records) == 1
+
+    # Missing devices table -> fallback + dedupe
+    db_missing = _make_db(tmp_path / "no_dev.sqlite3", include_devices=False, calendars=cals, events=events)
+    res_missing = conduit.collect_calendar({"db": str(db_missing)}, NOW)
+    assert res_missing.coverage == {"source": "calendar", "ok": True, "error": None, "n": len(res_missing.records)}
+    assert len(res_missing.records) == 1
+
+    # Non-numeric/absent last_seen sorts last; valid numeric wins
+    db_mixed = _make_db(
+        tmp_path / "mixed_dev.sqlite3",
+        devices=[("dev1", "One", "not-a-timestamp", "{}"), ("dev2", "Two", "1700000000", "{}")],
+        calendars=cals,
+        events=[
+            ("dev1", "e1", "c1", "From Dev1", "2026-11-23T10:00:00-05:00", "2026-11-23T10:30:00-05:00", 0, None, 0),
+            ("dev2", "e1", "c1", "From Dev2", "2026-11-23T10:00:00-05:00", "2026-11-23T10:30:00-05:00", 0, None, 0),
+        ],
+    )
+    res_mixed = conduit.collect_calendar({"db": str(db_mixed)}, NOW)
+    assert res_mixed.coverage["n"] == len(res_mixed.records) == 1
+    assert res_mixed.records[0]["title"] == "From Dev2"
+
+
+def test_collect_reminders_picks_freshest_device_and_dedupes(tmp_path):
+    db = _make_db(
+        tmp_path / "rem_multi.sqlite3",
+        devices=[
+            ("stale-dev", "Old", "2026-11-01T00:00:00+00:00", "{}"),
+            ("fresh-dev", "New", "2026-11-23T13:00:00+00:00", "{}"),
+        ],
+        calendars=[("stale-dev", "l1", "Home", "reminder"), ("fresh-dev", "l1", "Home", "reminder")],
+        reminders=[
+            ("fresh-dev", "r1", "l1", "Fresh Task", "2026-11-23T10:00:00-05:00", None, None, 0, 0),
+            ("fresh-dev", "r1", "l1", "Fresh Task", "2026-11-23T10:00:00-05:00", None, None, 0, 0),
+            ("stale-dev", "r1", "l1", "Stale Task", "2026-11-23T10:00:00-05:00", None, None, 0, 0),
+            ("stale-dev", "r-old", "l1", "Stale Only", "2026-11-23T11:00:00-05:00", None, None, 0, 0),
+        ],
+    )
+    res = conduit.collect_reminders({"db": str(db), "reminders_lists": {"Home": "personal"}}, NOW)
+    assert res.coverage == {"source": "reminders", "ok": True, "error": None, "n": len(res.records)}
+    assert [r["title"] for r in res.records] == ["Fresh Task"]
+
+    # Explicit device override
+    res_ovr = conduit.collect_reminders({"db": str(db), "device": "stale-dev"}, NOW)
+    assert res_ovr.coverage == {"source": "reminders", "ok": True, "error": None, "n": len(res_ovr.records)}
+    assert [r["title"] for r in res_ovr.records] == ["Stale Task", "Stale Only"]

@@ -87,6 +87,7 @@ On Linux, Ruby can read your synced iPhone calendar and reminders from the Condu
 
 - **Read-only**: Ruby opens the SQLite database in read-only URI mode (`?mode=ro`) and never writes to or creates the file.
 - **Prerequisite**: the Conduit plugin must have synced the phone to `$HERMES_HOME/conduit-phone.sqlite3` (or the path configured in `conduit.db`).
+- **Device selection & deduplication**: When multiple devices exist in the Conduit store, Ruby automatically selects the freshest device (highest `devices.last_seen`) and deduplicates records by `ref` so events and reminders are never double-counted. Set `conduit.device` to a specific device id string to override automatic selection (omit or set to `null` for automatic selection).
 
 Enable it in `collectors.json` by setting `"backend": "conduit"` and adding the `conduit` section (keep `"calendar"` and `"reminders"` enabled so snapshot scheduling, timeouts, and travel/dayplan behave normally):
 
@@ -96,6 +97,7 @@ Enable it in `collectors.json` by setting `"backend": "conduit"` and adding the 
   "backend": "conduit",
   "conduit": {
     "db": "/opt/data/conduit-phone.sqlite3",
+    "device": null,
     "calendars": {
       "Personal": "personal",
       "Work": "work",

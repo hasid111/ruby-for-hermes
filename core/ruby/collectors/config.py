@@ -56,7 +56,7 @@ DEFAULTS = {
     "notes_apple": {"folders": {}, "unmapped_lane": STRICT_LANE, "exclude_folders": ["Recently Deleted"],
                     "since_h": 24, "recent": 10, "limit": 50, "per_note_chars": 1500, "total_chars": 12000,
                     "scan_since_h": 720, "scan_limit": 200, "scan_total_chars": 120000, "scan_timeout_s": 150},
-    "conduit": {"db": None, "calendars": {}, "reminders_lists": {}, "unmapped_lane": STRICT_LANE,
+    "conduit": {"db": None, "device": None, "calendars": {}, "reminders_lists": {}, "unmapped_lane": STRICT_LANE,
                 "horizon_h": 24, "limit": 300},
 }
 NOTES_INTS = ("recent", "limit", "per_note_chars", "total_chars", "max_file_bytes", "scan_limit", "scan_total_chars")
@@ -192,6 +192,8 @@ def parse(doc) -> dict:
         if source == "conduit":
             if sec["db"] is not None and (not isinstance(sec["db"], str) or not sec["db"].strip()):
                 raise ConfigError("conduit.db must be a path string or null")
+            if sec["device"] is not None and (not isinstance(sec["device"], str) or not sec["device"].strip()):
+                raise ConfigError("conduit.device must be a non-empty string or null")
             if not _is_num(sec["horizon_h"]) or sec["horizon_h"] <= 0:
                 raise ConfigError("conduit.horizon_h must be a positive number")
             if isinstance(sec["limit"], bool) or not isinstance(sec["limit"], int) or sec["limit"] < 0:
