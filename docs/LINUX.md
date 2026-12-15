@@ -114,3 +114,38 @@ Enable it in `collectors.json` by setting `"backend": "conduit"` and adding the 
 ```
 
 Omit `"db"` (or set it to `null`) to default to `$HERMES_HOME/conduit-phone.sqlite3`.
+
+## Email (IMAP)
+
+On Linux, Ruby can read mail over IMAP instead of macOS Apple Mail's local `Envelope Index`.
+
+- **Strictly read-only**: Ruby opens the mailbox with `SELECT ... (READONLY)` and fetches messages with `BODY.PEEK[]`, so it **never marks mail read** and never modifies, moves, or deletes messages.
+- **Gmail prerequisite**: Gmail requires **2-Step Verification (2FA)** and an **App Password** (create one at `myaccount.google.com/apppasswords`).
+- **Credentials**: put the App Password in `$HERMES_HOME/.env` under `RUBY_MAIL_APP_PASSWORD` (the cron runner sets `HERMES_HOME` to the profile home; you can also set `imap.env_file` to point to a specific `.env` file). Never put the password in `collectors.json`.
+- **Lanes**: map your email address in `mail.accounts` (for example `"zacha112233@gmail.com": "personal"`). Unmapped accounts fall back to `unmapped_lane` (`"work"` by default).
+
+Example `collectors.json` `mail` section:
+
+```json
+{
+  "mail": {
+    "backend": "imap",
+    "accounts": {
+      "zacha112233@gmail.com": "personal"
+    },
+    "unmapped_lane": "work",
+    "since_h": 24,
+    "limit": 200,
+    "imap": {
+      "host": "imap.gmail.com",
+      "port": 993,
+      "ssl": true,
+      "user": "zacha112233@gmail.com",
+      "password_env": "RUBY_MAIL_APP_PASSWORD",
+      "mailbox": "INBOX",
+      "timeout_s": 20,
+      "env_file": null
+    }
+  }
+}
+```

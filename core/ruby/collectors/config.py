@@ -24,6 +24,8 @@ SCHEMA = "ruby-collectors/v1"
 FILE_NAME = "collectors.json"
 SOURCES = ("calendar", "travel", "todoist", "reminders", "weather", "bills", "mail")
 BACKENDS = ("almanac", "conduit")
+MAIL_BACKENDS = ("apple", "imap")
+ENV_VAR_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 DEFAULT_TIMEOUTS = {"default": 20, "calendar": 35, "travel": 30, "todoist": 20, "reminders": 35, "weather": 20,
                     "bills": 5, "mail": 10, "notes_obsidian": 10, "notes_apple": 30}
@@ -39,8 +41,11 @@ DEFAULTS = {
     "reminders": {"lists": {}, "unmapped_lane": STRICT_LANE, "horizon_h": 48, "limit": 100},
     "weather": {"lat": None, "lon": None, "hours": 24, "block_h": 3},
     "bills": {"path": None, "horizon_days": 7, "overdue_days": 14, "limit": 50},
-    "mail": {"accounts": {}, "unmapped_lane": STRICT_LANE, "since_h": 24, "limit": 200,
-             "bodies": {"enabled": True, "per_message_chars": 2000, "total_chars": 20000, "max_messages": 50}},
+    "mail": {"backend": "apple", "accounts": {}, "unmapped_lane": STRICT_LANE, "since_h": 24, "limit": 200,
+             "bodies": {"enabled": True, "per_message_chars": 2000, "total_chars": 20000, "max_messages": 50},
+             "imap": {"host": "imap.gmail.com", "port": 993, "ssl": True, "user": "",
+                      "password_env": "RUBY_MAIL_APP_PASSWORD", "mailbox": "INBOX", "timeout_s": 20,
+                      "env_file": None}},
     # Notes (S7). Configured as ``notes: {obsidian: {...}, apple: {...}}``; parsed into flat per-source sections.
     # Ticks read ``since_h`` within the tick timeout (``timeouts_s``); the twice-daily learned-profile scan (S9) reads
     # ``scan_since_h`` (30 days) with its own ``scan_limit`` / ``scan_total_chars`` and a larger ``scan_timeout_s``.
@@ -161,6 +166,7 @@ def parse(doc) -> dict:
             for key in ("mail_home", "accounts_db"):
                 if key in given:
                     sec[key] = _absolute_path(f"mail.{key}", given[key])
+            _check_mail(given, sec)
         for key in MAPPING_KEYS.get(source, ()):
             mapping = sec.get(key)
             if not isinstance(mapping, dict):
@@ -192,6 +198,42 @@ def parse(doc) -> dict:
                 raise ConfigError("conduit.limit must be a non-negative integer")
         cfg[source] = sec
     return cfg
+
+
+def _check_mail(given: dict, sec: dict) -> None:
+    allowed = set(DEFAULTS["mail"]) | {"mail_home", "accounts_db", "enabled", "timeout_s"}
+    unknown = {k for k in given if not k.startswith("_")} - allowed
+    if unknown:
+        raise ConfigError(f"mail: unknown keys {sorted(unknown)}")
+    if sec["backend"] not in MAIL_BACKENDS:
+        raise ConfigError(f"mail.backend must be one of {MAIL_BACKENDS}")
+    if not _is_num(sec["since_h"]) or sec["since_h"] <= 0:
+        raise ConfigError("mail.since_h must be a positive number")
+    if "imap" in given:
+        if not isinstance(given["imap"], dict):
+            raise ConfigError("mail.imap must be an object")
+        unknown_imap = {k for k in given["imap"] if not k.startswith("_")} - set(DEFAULTS["mail"]["imap"])
+        if unknown_imap:
+            raise ConfigError(f"mail.imap: unknown keys {sorted(unknown_imap)}")
+    if sec["backend"] == "imap" or "imap" in given:
+        imap = sec["imap"]
+        if not isinstance(imap["host"], str) or not imap["host"].strip():
+            raise ConfigError("mail.imap.host must be a non-empty string")
+        if (sec["backend"] == "imap" and sec.get("enabled", True) is not False) or "user" in (given.get("imap") or {}):
+            if not isinstance(imap["user"], str) or not imap["user"].strip():
+                raise ConfigError("mail.imap.user must be a non-empty string")
+        if isinstance(imap["port"], bool) or not isinstance(imap["port"], int) or not (1 <= imap["port"] <= 65535):
+            raise ConfigError("mail.imap.port must be an integer in 1..65535")
+        if not isinstance(imap["ssl"], bool):
+            raise ConfigError("mail.imap.ssl must be a boolean")
+        if not isinstance(imap["password_env"], str) or not ENV_VAR_RE.match(imap["password_env"]):
+            raise ConfigError("mail.imap.password_env must match ^[A-Z][A-Z0-9_]*$")
+        if not isinstance(imap["mailbox"], str) or not imap["mailbox"].strip():
+            raise ConfigError("mail.imap.mailbox must be a non-empty string")
+        if not _is_num(imap["timeout_s"]) or imap["timeout_s"] <= 0:
+            raise ConfigError("mail.imap.timeout_s must be positive seconds")
+        if imap["env_file"] is not None:
+            _absolute_path("mail.imap.env_file", imap["env_file"])
 
 
 def _check_notes(source: str, sec: dict) -> None:

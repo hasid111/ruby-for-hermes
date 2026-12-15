@@ -17,7 +17,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from .collectors import base, bills, calendar, conduit, mail, notes_apple, notes_obsidian, reminders, todoist, travel, weather
+from .collectors import base, bills, calendar, conduit, mail, mail_imap, notes_apple, notes_obsidian, reminders, todoist, travel, weather
 from .collectors import config as ccfg
 from .collectors import http as chttp
 from .collectors.almanac import make_runner
@@ -50,6 +50,7 @@ def default_collectors(cfg: dict) -> dict:
     http = chttp.get_json
     use_conduit = cfg.get("backend") == "conduit"
     conduit_sec = cfg.get("conduit") or {}
+    use_imap = (cfg.get("mail") or {}).get("backend") == "imap"
     return {
         "calendar": (lambda sec, now: conduit.collect_calendar(conduit_sec, now)) if use_conduit
         else (lambda sec, now: calendar.collect(sec, now, almanac=runner)),
@@ -61,7 +62,8 @@ def default_collectors(cfg: dict) -> dict:
         else (lambda sec, now: reminders.collect(sec, now, almanac=runner)),
         "weather": lambda sec, now: weather.collect(sec, now, http=http),
         "bills": lambda sec, now: bills.collect(sec, now),
-        "mail": lambda sec, now: mail.collect(sec, now),
+        "mail": (lambda sec, now: mail_imap.collect(sec, now)) if use_imap
+        else (lambda sec, now: mail.collect(sec, now)),
         "notes_obsidian": lambda sec, now: notes_obsidian.collect(sec, now),
         "notes_apple": lambda sec, now: notes_apple.collect(sec, now),
     }
