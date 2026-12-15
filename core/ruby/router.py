@@ -1,8 +1,8 @@
 """Local llama.cpp router client (spec §2, §6, §8). Shared by S3 extraction and S4 judgment.
 
 - Loopback only by default; a non-loopback host must be an IP literal in a private range *and* listed in
-  ``allowed_hosts``. DNS names other than ``localhost`` and public addresses are refused, so a cloud URL can
-  never be configured. No cloud fallback exists anywhere in this module.
+  ``allowed_hosts``. DNS names other than ``localhost`` and public addresses are refused unless ``cloud: true``
+  is explicitly set (opt-in, fail-closed: requires ``https://``, ``api_key_env``, and no ``gpu_lease_path``).
 - JSON-schema-constrained responses (``response_format: json_schema``), validated again client-side by a small
   stdlib validator. Invalid output is an outcome, never an exception.
 - Pinned sampler: low temperature (<= 0.5, default 0.2; the router preset's temperature 1 is overridden), bounded
@@ -43,7 +43,7 @@
   for ``base_url``; for a readiness wait, the entry that is ready), ``None`` when none did, and ``attempts`` =
   ``[{endpoint, outcome, error}]`` in chain order (labels, outcomes and error codes only). In chain mode ``sampler``
   carries ``attempts`` and, only when an entry answered, ``endpoint``, so the tick / scan rows record both. Without
-  ``fallbacks`` behaviour is unchanged. No cloud fallback exists anywhere in this module.
+  ``fallbacks`` behaviour is unchanged. Fallbacks inherit ``cloud`` from the primary (a cloud chain is all-cloud).
 """
 from __future__ import annotations
 
@@ -89,6 +89,8 @@ DEFAULTS = {
     "models_path": "/models",
     "slots_path": "/slots",
     "gpu_lease_path": None,
+    "cloud": False,                 # opt-in HTTPS cloud endpoint (OpenAI / OpenRouter); fail-closed
+    "cloud_response_format": "json_schema",  # "json_schema" | "prompt" (prompt omits response_format)
     # R7 (all optional; absent = the pre-R7 single endpoint)
     "api_key_env": None,            # NAME of a profile .env variable sent as ``Authorization: Bearer``; never a value
     "context_limit_tokens": None,   # per-request context of this endpoint; None = not checked
@@ -103,8 +105,10 @@ FALLBACK_OPTIONAL = ("aliases", "connect_timeout_s", "total_timeout_s", "poll_in
                      "context_limit_tokens", "allow_load_when_idle", "shares_primary_gpu", "models_path",
                      "slots_path", "_comment")
 _LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
-# Only a Hermes provider key name may be named (never e.g. a bot token): HERMES_PROVIDER_<...>_API_KEY
+# Only a Hermes provider key name may be named for local configs (never e.g. a bot token): HERMES_PROVIDER_<...>_API_KEY
+# Cloud configs (cloud=True) additionally accept a plain <NAME>_API_KEY (e.g. OPENROUTER_API_KEY).
 _ENV_NAME_RE = re.compile(r"^HERMES_PROVIDER_[A-Z0-9_]{1,100}_API_KEY$")
+_CLOUD_ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,100}_API_KEY$")
 FALLBACK_BUSY_WAIT_S = 30.0   # a busy / other-model fallback (not the primary, not the last entry) is left after this
 HEALTH_STRIKES = 2            # consecutive refusals (5xx / 401 / 403 / model_missing) before an entry is remembered down
 # HTTP statuses that mean "not served here": 5xx, and 401 / 403 (refused before any processing, e.g. a wrong key)
@@ -169,14 +173,25 @@ def _tunnels_public(ip) -> bool:
     return ip.version == 6 and (ip.sixtofour is not None or ip.teredo is not None)
 
 
-def check_url(url: str, allowed_hosts: list[str] | None = None) -> None:
+def _env_name_ok(name: str, cloud: bool) -> bool:
+    if _ENV_NAME_RE.fullmatch(name):
+        return True
+    return cloud and bool(_CLOUD_ENV_NAME_RE.fullmatch(name))
+
+
+def check_url(url: str, allowed_hosts: list[str] | None = None, cloud: bool = False) -> None:
     parts = urlsplit(url)
-    if parts.scheme not in ("http", "https"):
+    if cloud:
+        if parts.scheme != "https":
+            raise ConfigError(f"cloud router url scheme must be https: {parts.scheme!r}")
+    elif parts.scheme not in ("http", "https"):
         raise ConfigError(f"router url scheme must be http(s): {parts.scheme!r}")
     if parts.username or parts.password:
         raise ConfigError("router url must not carry credentials")
     if not parts.hostname:
         raise ConfigError("router url has no host")
+    if cloud:
+        return
     for a in allowed_hosts or []:
         try:
             ip = ipaddress.ip_address(str(a).strip("[]"))
@@ -210,8 +225,11 @@ def parse_config(doc) -> dict:
         raise ConfigError("aliases must be a list of strings")
     if not isinstance(cfg["allowed_hosts"], list):
         raise ConfigError("allowed_hosts must be a list")
+    for key in ("enable_thinking", "allow_load_when_idle", "cloud"):
+        if not isinstance(cfg[key], bool):
+            raise ConfigError(f"{key} must be a boolean")
     cfg["base_url"] = str(cfg["base_url"]).rstrip("/")
-    check_url(cfg["base_url"], cfg["allowed_hosts"])
+    check_url(cfg["base_url"], cfg["allowed_hosts"], cloud=cfg["cloud"])
     _num(cfg, "temperature", 0.0, MAX_TEMPERATURE)
     _num(cfg, "top_p", 0.05, 1.0)
     _num(cfg, "top_k", 1, 200)
@@ -219,14 +237,17 @@ def parse_config(doc) -> dict:
     _num(cfg, "connect_timeout_s", 0.1, 60)
     _num(cfg, "total_timeout_s", 1, 3600)
     _num(cfg, "poll_interval_s", 0.01, 600)
-    for key in ("enable_thinking", "allow_load_when_idle"):
-        if not isinstance(cfg[key], bool):
-            raise ConfigError(f"{key} must be a boolean")
     for key in ("models_path", "slots_path"):
         if not isinstance(cfg[key], str) or not cfg[key].startswith("/"):
             raise ConfigError(f"{key} must be an absolute path")
+    if cfg["cloud_response_format"] not in ("json_schema", "prompt"):
+        raise ConfigError(f"cloud_response_format must be 'json_schema' or 'prompt': {cfg['cloud_response_format']!r}")
+    if cfg["cloud"] and cfg["gpu_lease_path"] is not None:
+        raise ConfigError("gpu_lease_path cannot be set when cloud is true")
+    if cfg["cloud"] and cfg["api_key_env"] is None:
+        raise ConfigError("api_key_env is required when cloud is true")
     if cfg["api_key_env"] is not None and (not isinstance(cfg["api_key_env"], str)
-                                           or not _ENV_NAME_RE.fullmatch(cfg["api_key_env"])):
+                                           or not _env_name_ok(cfg["api_key_env"], cfg["cloud"])):
         raise ConfigError("api_key_env must be a provider key NAME (HERMES_PROVIDER_..._API_KEY) or null")
     if cfg["context_limit_tokens"] is not None:
         v = cfg["context_limit_tokens"]
@@ -287,8 +308,9 @@ def _parse_fallbacks(cfg: dict) -> list[dict]:
 
 
 def _entry_cfg(cfg: dict, entry: dict) -> dict:
-    """A fallback entry as a full single-endpoint config: the primary's sampler, lease path and ``allowed_hosts``,
-    with the entry's url / model / aliases / timeouts / key name / context limit. Parsed by :func:`parse_config`.
+    """A fallback entry as a full single-endpoint config: the primary's sampler, lease path, ``allowed_hosts``,
+    ``cloud``, and ``cloud_response_format`` (so a cloud chain is all-cloud), with the entry's url / model /
+    aliases / timeouts / key name / context limit. Parsed by :func:`parse_config`.
     ``aliases`` are the entry's own (none unless set): the primary's model aliases name another server's ids."""
     sub = {k: v for k, v in cfg.items() if k not in ("fallbacks", "api_key_env", "context_limit_tokens", "aliases")}
     sub.update({k: v for k, v in entry.items() if k not in ("label", "shares_primary_gpu", "_comment")})
@@ -573,6 +595,8 @@ class Router:
 
     def status(self) -> dict:
         """One poll. ``state``: ready | busy | gpu_lease | other_model | loading | idle | missing | offline."""
+        if self.cfg["cloud"]:
+            return {"state": "ready"}
         try:
             code, doc = self._get(self.cfg["models_path"])
         except OSError:
@@ -807,10 +831,12 @@ class Router:
         body = {
             "model": c["model"], "messages": messages, "stream": False,
             "temperature": c["temperature"], "top_p": c["top_p"], "top_k": c["top_k"], "max_tokens": c["max_tokens"],
-            "response_format": {"type": "json_schema",
-                                "json_schema": {"name": schema_name, "strict": True, "schema": schema}},
-            "chat_template_kwargs": {"enable_thinking": c["enable_thinking"]},
         }
+        if not c["cloud"] or c["cloud_response_format"] == "json_schema":
+            body["response_format"] = {"type": "json_schema",
+                                       "json_schema": {"name": schema_name, "strict": True, "schema": schema}}
+        if not c["cloud"]:
+            body["chat_template_kwargs"] = {"enable_thinking": c["enable_thinking"]}
         while True:
             t0 = self.clock()
             try:
